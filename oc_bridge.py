@@ -200,14 +200,18 @@ def split_messages(messages):
     return "\n\n".join(systems), "\n\n".join(lines)
 
 
-def ask(model, prompt, key, system=None):
-    """返回助手文本。stateless=每请求新会话；stateful=按 key 复用会话。"""
+def _session_for(key):
+    """取（或建）本请求要用的 opencode 会话。"""
     with _lock:
         sid = _sessions.get(key) if ARGS.mode == "stateful" else None
         if not sid:
             sid = oc("POST", "/session", {"title": "bridge"})["id"]
             if ARGS.mode == "stateful":
                 _sessions[key] = sid
+    return sid
+
+
+def _prompt_body(model, prompt, system):
     body = {"model": {"providerID": "opencode", "modelID": model},
             "parts": [{"type": "text", "text": prompt or "."}]}
     if system:
@@ -216,9 +220,71 @@ def ask(model, prompt, key, system=None):
     if ARGS.agent:
         # 用注入的精简 agent（默认）顶掉 opencode 默认的 ~9.5KB 系统提示。
         body["agent"] = ARGS.agent
-    d = oc("POST", f"/session/{sid}/message", body)
+    return body
+
+
+def ask(model, prompt, key, system=None):
+    """返回 (reasoning, text)。stateless=每请求新会话；stateful=按 key 复用会话。"""
+    sid = _session_for(key)
+    d = oc("POST", f"/session/{sid}/message", _prompt_body(model, prompt, system))
     parts = d.get("parts") or d.get("info", {}).get("parts") or []
-    return "".join(p.get("text", "") for p in parts if p.get("type") == "text").strip()
+    join = lambda typ: "".join(p.get("text", "") for p in parts
+                              if p.get("type") == typ).strip()
+    return join("reasoning"), join("text")
+
+
+def ask_stream(model, prompt, key, system=None):
+    """真流式：先订阅 /event，再异步发 prompt，按 opencode 的 part 增量 yield。
+
+    yield (kind, delta)，kind ∈ {"reasoning", "text", "error"}。
+    opencode 的事件里 delta 只带 partID，所以先用 part.updated 记下每个 part 的类型。
+    """
+    sid = _session_for(key)
+    resp = urllib.request.urlopen(
+        urllib.request.Request(OC_BASE + "/event",
+                               headers={"Accept": "text/event-stream"}), timeout=900)
+    try:
+        oc("POST", f"/session/{sid}/prompt_async", _prompt_body(model, prompt, system))
+        part_type, assistant = {}, set()
+        deadline = time.time() + 900
+        for raw in resp:
+            if time.time() > deadline:
+                yield ("error", "upstream timeout")
+                break
+            line = raw.decode("utf-8", "replace").strip()
+            if not line.startswith("data:"):
+                continue
+            try:
+                ev = json.loads(line[5:].strip())
+            except Exception:
+                continue
+            typ, props = ev.get("type"), ev.get("properties") or {}
+            if props.get("sessionID") != sid:
+                continue
+            if typ == "message.updated":
+                info = props.get("info") or {}
+                if info.get("role") == "assistant" and info.get("id"):
+                    assistant.add(info["id"])
+            elif typ == "message.part.updated":
+                p = props.get("part") or {}
+                if p.get("id"):
+                    part_type[p["id"]] = p.get("type")
+            elif typ == "message.part.delta":
+                if props.get("messageID") not in assistant or props.get("field") != "text":
+                    continue
+                kind = part_type.get(props.get("partID"))
+                delta = props.get("delta") or ""
+                if kind == "reasoning":
+                    yield ("reasoning", delta)
+                elif kind == "text":
+                    yield ("text", delta)
+            elif typ == "session.idle":
+                break
+            elif typ == "session.error":
+                yield ("error", json.dumps(props, ensure_ascii=False)[:300])
+                break
+    finally:
+        resp.close()
 
 
 # ---------- HTTP 端点 ----------
@@ -277,16 +343,10 @@ class Handler(BaseHTTPRequestHandler):
                                               "type": "ModelError"}})
         system_text, prompt = split_messages(req.get("messages"))
         key = self.headers.get("X-Conversation-Id") or self.headers.get("X-Session-Id") or "default"
-        try:
-            text = ask(model, prompt, key, system_text or None)
-        except urllib.error.HTTPError as e:
-            body = e.read(400).decode(errors="replace")
-            return self._json(e.code, {"error": {"message": body, "type": "UpstreamError"}})
-        except Exception as e:
-            return self._json(502, {"error": {"message": repr(e), "type": "BridgeError"}})
-
         cid = f"chatcmpl-{int(time.time()*1000)}"
+
         if req.get("stream"):
+            gen = ask_stream(model, prompt, key, system_text or None)
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache")
@@ -298,17 +358,46 @@ class Handler(BaseHTTPRequestHandler):
                      "model": model, "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
                 self.wfile.write(f"data: {json.dumps(d, ensure_ascii=False)}\n\n".encode())
             chunk({"role": "assistant", "content": ""})
-            for i in range(0, len(text), 24):
-                chunk({"content": text[i:i+24]}); self.wfile.flush()
-            chunk({}, "stop")
-            self.wfile.write(b"data: [DONE]\n\n")
-            self.wfile.flush()
-        else:
-            self._json(200, {"id": cid, "object": "chat.completion", "created": int(time.time()),
-                             "model": model,
-                             "choices": [{"index": 0, "message": {"role": "assistant", "content": text},
-                                          "finish_reason": "stop"}],
-                             "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}})
+            try:
+                for kind, delta in gen:        # 真实增量：思考链 + 正文随到随发
+                    if kind == "error":
+                        chunk({"content": f"\n[bridge error] {delta}"})
+                        break
+                    chunk({"reasoning_content": delta} if kind == "reasoning"
+                          else {"content": delta})
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                gen.close()
+                return
+            except Exception as e:
+                try:
+                    chunk({"content": f"\n[bridge error] {e!r}"})
+                except Exception:
+                    pass
+            try:
+                chunk({}, "stop")
+                self.wfile.write(b"data: [DONE]\n\n")
+                self.wfile.flush()
+            except Exception:
+                pass
+            return
+
+        try:
+            reasoning, text = ask(model, prompt, key, system_text or None)
+        except urllib.error.HTTPError as e:
+            body = e.read(400).decode(errors="replace")
+            return self._json(e.code, {"error": {"message": body, "type": "UpstreamError"}})
+        except Exception as e:
+            return self._json(502, {"error": {"message": repr(e), "type": "BridgeError"}})
+
+        msg = {"role": "assistant", "content": text}
+        if reasoning:
+            msg["reasoning_content"] = reasoning   # rikkahub 等客户端用它显示思考链
+        self._json(200, {"id": cid, "object": "chat.completion", "created": int(time.time()),
+                         "model": model,
+                         "choices": [{"index": 0, "message": msg,
+                                      "finish_reason": "stop"}],
+                         "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}})
 
 
 def main():

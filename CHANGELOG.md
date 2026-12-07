@@ -187,3 +187,10 @@ stream:true (minimax-m3.1-flash-free) → 3 分片 + [DONE]，'1, 2, 3, 4, 5.'
   sh 脚本和 `.ps1`；npm 全局目录候选同样改为 exe 优先。此前 `where opencode` 首个命中
   `...\node\opencode`（sh 脚本）并被传给 `subprocess.Popen`，Windows 上报
   `WinError 193`（或 216），桥无法启动。
+
+### 改进
+- `oc_bridge.py` 流式改为**真流式**：不再等上游整段完成后切片回放，而是先订阅 opencode
+  `/event`，用 `prompt_async` 发请求，按 `message.part.delta` 增量即时转发
+  （实测首字 4.1s，整段完成 6.2s）。
+- 思考链（`reasoning` part）不再被丢弃：流式以 `delta.reasoning_content` 下发，
+  非流式放进 `message.reasoning_content`（rikkahub 等客户端可显示思考过程）。
