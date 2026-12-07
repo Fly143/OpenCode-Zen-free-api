@@ -170,3 +170,14 @@ POST /v1/chat/completions  glm-5.3-flash-free     → 200  4.5s
 stream:true (minimax-m3.1-flash-free) → 3 分片 + [DONE]，'1, 2, 3, 4, 5.'
 --free-models glm-5.3-flash-free,mimo-v2.6-flash-free → 清单 2 个，其它 404 ✅
 ```
+
+## 2026-12-07：opencode UA 版本 1.19.0 → 1.19.6
+
+- `oc_bridge.py` 的 `OC_UA`（仅用于直连 Zen `/zen/v1/models` 拉清单）由
+  `opencode/1.19.0` 升到 `opencode/1.19.6`（npm `opencode-ai` 当时最新版），
+  架构注释同步。
+- `README.md` 悬空软链排查步骤中的 `npm pack opencode-linux-arm64@1.19.0`
+  同步改为 `1.19.6`。
+- 实测：`/zen/v1/models` 下 `opencode/1.19.0` 与 `opencode/1.19.6` 均 200
+  （当前 110 个模型）→ 服务端只校验版本下限，升级不影响放行。
+- 历史记录（`FINDINGS-2026-10-15.md`、上方旧条目）保持当时快照，不追改。

@@ -12,7 +12,7 @@ oc_bridge.py —— 把「真实 opencode 客户端」变成 OpenAI 兼容端点
   oc_bridge.py (本文件, 默认 :8790)
         │  POST /session , POST /session/{id}/message
         ▼
-  opencode serve (真实 1.19.0 二进制, 127.0.0.1:4097)
+  opencode serve (真实 1.19.6 二进制, 127.0.0.1:4097)
         │  POST /inference/v1/chat/completions   ← 真客户端指纹，可过闸
         ▼
   opencode.ai Zen 网关  ✅
@@ -50,7 +50,7 @@ _lock = threading.Lock()
 
 # 上游模型清单缓存（Zen 的 /v1/models 就是 OpenAI 格式，可原样透传）
 ZEN_MODELS_URL = "https://opencode.ai/zen/v1/models"
-OC_UA = "opencode/1.19.0"
+OC_UA = "opencode/1.19.6"
 _models_cache = {"ts": 0.0, "data": None}
 _models_lock = threading.Lock()
 

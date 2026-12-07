@@ -118,7 +118,7 @@ python3 oc_bridge.py --port 8790 --oc-port 4097
   多半是 npm 的 postinstall 只造了软链而平台包没落地（`bin/opencode` 指向不存在的
   `.l2s.opencode0001`）。手动补：
   ```sh
-  npm pack opencode-linux-arm64@1.19.0
+  npm pack opencode-linux-arm64@1.19.6
   D=$(npm root -g)/opencode-ai/node_modules/opencode-linux-arm64
   rm -rf "$D/bin" && tar xzf opencode-linux-arm64-*.tgz --strip-components=1 -C "$D"
   chmod 755 "$D/bin/opencode"
