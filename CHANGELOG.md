@@ -181,3 +181,9 @@ stream:true (minimax-m3.1-flash-free) → 3 分片 + [DONE]，'1, 2, 3, 4, 5.'
 - 实测：`/zen/v1/models` 下 `opencode/1.19.0` 与 `opencode/1.19.6` 均 200
   （当前 110 个模型）→ 服务端只校验版本下限，升级不影响放行。
 - 历史记录（`FINDINGS-2026-10-15.md`、上方旧条目）保持当时快照，不追改。
+
+### 修复（Windows 启动）
+- `start.bat`：解析 opencode 时只接受 `.exe` / `.cmd`（优先 `.exe`），跳过无扩展名的
+  sh 脚本和 `.ps1`；npm 全局目录候选同样改为 exe 优先。此前 `where opencode` 首个命中
+  `...\node\opencode`（sh 脚本）并被传给 `subprocess.Popen`，Windows 上报
+  `WinError 193`（或 216），桥无法启动。

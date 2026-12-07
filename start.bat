@@ -62,14 +62,19 @@ exit /b 0
 
 rem ------------------------------------------------------------
 :findoc
-rem a) on PATH
-for /f "delims=" %%P in ('where opencode 2^>nul') do if not defined OCBIN set "OCBIN=%%P"
+rem a) on PATH: only accept .exe / .cmd (skip the extensionless sh script and .ps1)
+for /f "delims=" %%P in ('where opencode 2^>nul') do (
+  if not defined OCEXE if /i "%%~xP"==".exe" set "OCEXE=%%P"
+  if not defined OCCMD if /i "%%~xP"==".cmd" set "OCCMD=%%P"
+)
+if defined OCEXE set "OCBIN=%OCEXE%"
+if not defined OCBIN if defined OCCMD set "OCBIN=%OCCMD%"
 if defined OCBIN exit /b 0
 rem b) npm global prefix dir (not usually on PATH)
 set "NP="
 for /f "delims=" %%P in ('npm prefix -g 2^>nul') do set "NP=%%P"
 if defined NP (
-  for %%F in ("!NP!\opencode.cmd" "!NP!\opencode.exe" "!NP!\opencode" "!NP!\node_modules\opencode-ai\bin\opencode.exe") do (
+  for %%F in ("!NP!\opencode.exe" "!NP!\opencode.cmd" "!NP!\node_modules\opencode-ai\bin\opencode.exe") do (
     if not defined OCBIN if exist %%F set "OCBIN=%%~fF"
   )
 )
