@@ -194,3 +194,8 @@ stream:true (minimax-m3.1-flash-free) → 3 分片 + [DONE]，'1, 2, 3, 4, 5.'
   （实测首字 4.1s，整段完成 6.2s）。
 - 思考链（`reasoning` part）不再被丢弃：流式以 `delta.reasoning_content` 下发，
   非流式放进 `message.reasoning_content`（rikkahub 等客户端可显示思考过程）。
+- 流式响应改用标准 `Transfer-Encoding: chunked` 分帧，并加 `X-Accel-Buffering: no`：
+  此前是「HTTP/1.1 + keep-alive + 无长度」，部分反向代理/内网穿透会把整个响应缓冲到
+  连接关闭，客户端看起来就像非流式。
+- 新增 `--debug`：向 stderr 打印每次请求的 model/stream/消息数与流式统计
+  （reasoning/text 字符数），便于区分「桥没流出」还是「客户端/隧道没转发」。

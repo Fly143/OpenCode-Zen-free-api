@@ -344,6 +344,9 @@ class Handler(BaseHTTPRequestHandler):
         system_text, prompt = split_messages(req.get("messages"))
         key = self.headers.get("X-Conversation-Id") or self.headers.get("X-Session-Id") or "default"
         cid = f"chatcmpl-{int(time.time()*1000)}"
+        if ARGS.debug:
+            sys.stderr.write("[bridge] request: model=%s stream=%s messages=%d\n"
+                             % (model, bool(req.get("stream")), len(req.get("messages") or [])))
 
         if req.get("stream"):
             gen = ask_stream(model, prompt, key, system_text or None)
@@ -351,35 +354,49 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache")
             self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Connection", "keep-alive")
+            # 分块传输 + 禁缓冲头：让客户端/隧道逐块收到，而不是等整段结束。
+            # （无 Content-Length 又无 chunked 时，不少反向代理会把整个响应缓冲到连接关闭）
+            self.send_header("Transfer-Encoding", "chunked")
+            self.send_header("X-Accel-Buffering", "no")
             self.end_headers()
+
+            def _write(data: bytes):
+                self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
+                self.wfile.flush()
+
+            def _end():
+                self.wfile.write(b"0\r\n\r\n")
+                self.wfile.flush()
+
+            stats = {"reasoning": 0, "text": 0}
             def chunk(delta, finish=None):
                 d = {"id": cid, "object": "chat.completion.chunk", "created": int(time.time()),
                      "model": model, "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
-                self.wfile.write(f"data: {json.dumps(d, ensure_ascii=False)}\n\n".encode())
-            chunk({"role": "assistant", "content": ""})
+                _write(f"data: {json.dumps(d, ensure_ascii=False)}\n\n".encode())
             try:
+                chunk({"role": "assistant", "content": ""})
                 for kind, delta in gen:        # 真实增量：思考链 + 正文随到随发
                     if kind == "error":
                         chunk({"content": f"\n[bridge error] {delta}"})
                         break
+                    stats[kind] = stats.get(kind, 0) + len(delta)
                     chunk({"reasoning_content": delta} if kind == "reasoning"
                           else {"content": delta})
-                    self.wfile.flush()
+                chunk({}, "stop")
+                _write(b"data: [DONE]\n\n")
+                _end()
             except (BrokenPipeError, ConnectionResetError):
                 gen.close()
                 return
             except Exception as e:
                 try:
                     chunk({"content": f"\n[bridge error] {e!r}"})
+                    _end()
                 except Exception:
                     pass
-            try:
-                chunk({}, "stop")
-                self.wfile.write(b"data: [DONE]\n\n")
-                self.wfile.flush()
-            except Exception:
-                pass
+            if ARGS.debug:
+                sys.stderr.write("[bridge] stream done: %s  reasoning=%d chars text=%d chars\n"
+                                 % (model, stats.get("reasoning", 0), stats.get("text", 0)))
             return
 
         try:
@@ -418,6 +435,8 @@ def main():
                     help=f"--agent 为 {DEFAULT_AGENT} 时使用的系统提示文本（默认 {MINIMAL_PROMPT!r}）")
     ap.add_argument("--full-prompt", action="store_true",
                     help="用 opencode 默认的完整系统提示（等价于 --agent build）")
+    ap.add_argument("--debug", action="store_true",
+                    help="向 stderr 打印每次请求的流式统计（chunk 数、reasoning/text 字符数）")
     ARGS = ap.parse_args()
     ARGS.free_models = [m.strip() for m in (ARGS.free_models or "").split(",") if m.strip()]
     if ARGS.full_prompt:
